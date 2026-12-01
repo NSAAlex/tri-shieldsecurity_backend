@@ -4,6 +4,9 @@ const cors = require("cors");
 const multer = require("multer");
 const Joi = require("joi");
 const mongoose = require("mongoose");
+const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
 
 require("dotenv").config();
 
@@ -14,28 +17,87 @@ app.use(express.static("public"));
 app.use(express.json());
 
 
+// IMAGE UPLOAD CONFIGURATION
 
+const imageDirectory = path.join(__dirname, "public", "images");
+
+fs.mkdirSync(imageDirectory, { recursive: true });
+
+const imageTypes = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/gif": ".gif"
+};
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, "./public/images/");
+    cb(null, imageDirectory);
   },
+
   filename: (req, file, cb) => {
-    cb(null, file.originalname);
+    const uniqueName =
+      "upload-" + crypto.randomUUID() + imageTypes[file.mimetype];
+
+    cb(null, uniqueName);
   }
 });
 
-const upload = multer({ storage: storage });
+const upload = multer({
+  storage: storage,
+
+  limits: {
+    fileSize: 5 * 1024 * 1024
+  },
+
+  fileFilter: (req, file, cb) => {
+    if (!Object.hasOwn(imageTypes, file.mimetype)) {
+      return cb(
+        new Error("Only JPG, PNG, WEBP and GIF images are allowed.")
+      );
+    }
+
+    cb(null, true);
+  }
+});
+
+
+// REMOVE UNUSED UPLOADED IMAGES
+
+const removeUploadedImage = async (imageName) => {
+  if (!imageName) {
+    return;
+  }
+
+  const filename = path.basename(imageName);
+
+  // Protect the original eight threat images.
+  if (!filename.startsWith("upload-")) {
+    return;
+  }
+
+  try {
+    await fs.promises.unlink(
+      path.join(imageDirectory, filename)
+    );
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      console.error("Image cleanup error:", error.message);
+    }
+  }
+};
 
 
 // MONGODB SCHEMA
 
 const threatsSchema = new mongoose.Schema({
   name: String,
+
   img_name: {
     type: String,
     default: "images/threat-malware.png"
   },
+
   severity: String,
   category: String,
   common_target: String,
@@ -68,7 +130,7 @@ const threatSchema = Joi.object({
 });
 
 
-
+// VALIDATE MONGODB ID
 
 const threatIdSchema = Joi.string()
   .hex()
@@ -130,105 +192,155 @@ app.get("/api/threats/:id", async (req, res) => {
 });
 
 
-// PROJECT PART 12: ADD A CYBERSECURITY THREAT
+// PROJECT FINAL: ADD A THREAT WITH AN IMAGE
 
-app.post("/api/threats", async (req, res) => {
-  const { error, value } = threatSchema.validate(req.body, {
-    abortEarly: false
-  });
+app.post(
+  "/api/threats",
+  upload.single("img"),
+  async (req, res) => {
 
-  if (error) {
-    return res.status(400).json({
-      success: false,
-      message: "Please correct the validation errors.",
-      errors: error.details.map((detail) => detail.message)
-    });
-  }
-
-  try {
-    const newThreat = new Threat({
-      ...value,
-      img_name: "images/threat-malware.png"
+    const { error, value } = threatSchema.validate(req.body, {
+      abortEarly: false
     });
 
-    const savedThreat = await newThreat.save();
+    if (error) {
+      await removeUploadedImage(req.file?.filename);
 
-    return res.status(201).json({
-      success: true,
-      message: "Cybersecurity threat added successfully!",
-      threat: savedThreat
-    });
-
-  } catch (error) {
-    console.error("POST error:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to add threat."
-    });
-  }
-});
-
-
-// PROJECT PART 13: EDIT A CYBERSECURITY THREAT
-
-app.put("/api/threats/:id", async (req, res) => {
-  const idValidation = threatIdSchema.validate(req.params.id);
-
-  if (idValidation.error) {
-    return res.status(400).json({
-      success: false,
-      message: "Invalid threat ID."
-    });
-  }
-
-  const { error, value } = threatSchema.validate(req.body, {
-    abortEarly: false
-  });
-
-  if (error) {
-    return res.status(400).json({
-      success: false,
-      message: "Please correct the validation errors.",
-      errors: error.details.map((detail) => detail.message)
-    });
-  }
-
-  try {
-    const updatedThreat = await Threat.findByIdAndUpdate(
-      req.params.id,
-      value,
-      {
-        new: true,
-        runValidators: true
-      }
-    );
-
-    if (!updatedThreat) {
-      return res.status(404).json({
+      return res.status(400).json({
         success: false,
-        message: "Threat not found."
+        message: "Please correct the validation errors.",
+        errors: error.details.map((detail) => detail.message)
       });
     }
 
-    return res.status(200).json({
-      success: true,
-      message: "Threat updated successfully!",
-      threat: updatedThreat
-    });
+    try {
+      const newThreat = new Threat({
+        ...value,
 
-  } catch (error) {
-    console.error("PUT error:", error.message);
+        img_name: req.file
+          ? `images/${req.file.filename}`
+          : "images/threat-malware.png"
+      });
 
-    return res.status(500).json({
-      success: false,
-      message: "Unable to update threat."
-    });
+      const savedThreat = await newThreat.save();
+
+      return res.status(201).json({
+        success: true,
+        message: "Cybersecurity threat added successfully!",
+        threat: savedThreat
+      });
+
+    } catch (error) {
+      await removeUploadedImage(req.file?.filename);
+
+      console.error("POST error:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to add threat."
+      });
+    }
   }
-});
+);
 
 
-// PROJECT PART 13: DELETE A CYBERSECURITY THREAT
+// PROJECT FINAL: EDIT A THREAT AND ITS IMAGE
+
+app.put(
+  "/api/threats/:id",
+  upload.single("img"),
+  async (req, res) => {
+
+    const idValidation = threatIdSchema.validate(req.params.id);
+
+    if (idValidation.error) {
+      await removeUploadedImage(req.file?.filename);
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid threat ID."
+      });
+    }
+
+    const { error, value } = threatSchema.validate(req.body, {
+      abortEarly: false
+    });
+
+    if (error) {
+      await removeUploadedImage(req.file?.filename);
+
+      return res.status(400).json({
+        success: false,
+        message: "Please correct the validation errors.",
+        errors: error.details.map((detail) => detail.message)
+      });
+    }
+
+    try {
+      const existingThreat = await Threat.findById(req.params.id);
+
+      if (!existingThreat) {
+        await removeUploadedImage(req.file?.filename);
+
+        return res.status(404).json({
+          success: false,
+          message: "Threat not found."
+        });
+      }
+
+      const updatedData = {
+        ...value
+      };
+
+      // Only replace the image if a new image was uploaded.
+      if (req.file) {
+        updatedData.img_name = `images/${req.file.filename}`;
+      }
+
+      const updatedThreat = await Threat.findByIdAndUpdate(
+        req.params.id,
+        updatedData,
+        {
+          new: true,
+          runValidators: true
+        }
+      );
+
+      if (!updatedThreat) {
+        await removeUploadedImage(req.file?.filename);
+
+        return res.status(404).json({
+          success: false,
+          message: "Threat not found."
+        });
+      }
+
+      // Remove the previous uploaded image when replaced.
+      if (req.file) {
+        await removeUploadedImage(existingThreat.img_name);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Threat updated successfully!",
+        threat: updatedThreat
+      });
+
+    } catch (error) {
+      await removeUploadedImage(req.file?.filename);
+
+      console.error("PUT error:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to update threat."
+      });
+    }
+  }
+);
+
+
+// PROJECT FINAL: DELETE A CYBERSECURITY THREAT
 
 app.delete("/api/threats/:id", async (req, res) => {
   const { error } = threatIdSchema.validate(req.params.id);
@@ -252,6 +364,9 @@ app.delete("/api/threats/:id", async (req, res) => {
       });
     }
 
+    // Delete uploaded images but preserve original images.
+    await removeUploadedImage(deletedThreat.img_name);
+
     return res.status(200).json({
       success: true,
       message: "Threat deleted successfully!"
@@ -265,6 +380,42 @@ app.delete("/api/threats/:id", async (req, res) => {
       message: "Unable to delete threat."
     });
   }
+});
+
+
+// IMAGE UPLOAD ERROR HANDLING
+
+app.use((error, req, res, next) => {
+  if (error instanceof multer.MulterError) {
+    const message =
+      error.code === "LIMIT_FILE_SIZE"
+        ? "Your image must be smaller than 5 MB."
+        : error.message;
+
+    return res.status(400).json({
+      success: false,
+      message: message,
+      errors: [message]
+    });
+  }
+
+  if (
+    error.message ===
+    "Only JPG, PNG, WEBP and GIF images are allowed."
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+      errors: [error.message]
+    });
+  }
+
+  console.error("Server error:", error.message);
+
+  return res.status(500).json({
+    success: false,
+    message: "An unexpected server error occurred."
+  });
 });
 
 
